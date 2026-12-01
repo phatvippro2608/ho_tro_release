@@ -143,7 +143,9 @@ NEXT_PUBLIC_FIREBASE_APP_ID=${NEXT_PUBLIC_FIREBASE_APP_ID:-$FIREBASE_APP_ID}
 NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID=${NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID:-$FIREBASE_MEASUREMENT_ID}
 
 # ----------------- Write to Temporary File -----------------
+# Compose reads interpolation values from this file even when sudo drops the host environment.
 cat <<EOF > "$TEMP_ENV"
+ENV_FILE=$TEMP_ENV
 WEBAPP_URL=$WEBAPP_URL
 NEXTAUTH_URL=$NEXTAUTH_URL
 ENCRYPTION_KEY=$ENCRYPTION_KEY
