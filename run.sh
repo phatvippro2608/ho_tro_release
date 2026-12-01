@@ -13,32 +13,53 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 mkdir -p "$SCRIPT_DIR/uploads"
 mkdir -p "$SCRIPT_DIR/saml-connection"
 
-# Load environment variables from .env file if it exists
-if [ -f "$SCRIPT_DIR/.env" ]; then
-    echo "Loading environment variables from $SCRIPT_DIR/.env..."
+# Keep credentials stable across updates, including installations without a .env file.
+umask 077
+set -o pipefail
+DOCKER=(docker)
+if ! docker info >/dev/null 2>&1; then DOCKER=(sudo docker); fi
+command -v flock >/dev/null || { echo "flock is required" >&2; exit 1; }
+exec 9>"$SCRIPT_DIR/.update.lock"
+flock -n 9 || { echo "Another update is already running" >&2; exit 1; }
+load_env() {
+    local line key value
     while IFS= read -r line || [ -n "$line" ]; do
-        if [[ ! "$line" =~ ^# ]] && [[ -n "$line" ]]; then
-            eval "export $line" 2>/dev/null || export "$line"
-        fi
-    done < "$SCRIPT_DIR/.env"
-elif [ -f "$REPO_ROOT/.env" ]; then
-    echo "Loading environment variables from $REPO_ROOT/.env..."
-    while IFS= read -r line || [ -n "$line" ]; do
-        if [[ ! "$line" =~ ^# ]] && [[ -n "$line" ]]; then
-            eval "export $line" 2>/dev/null || export "$line"
-        fi
-    done < "$REPO_ROOT/.env"
-fi
-
-# Create a temporary environment file in the same directory
-TEMP_ENV="$SCRIPT_DIR/.env.tmp"
-
-# Ensure the temp file is deleted on exit (even in case of errors)
-cleanup() {
-    rm -f "$TEMP_ENV"
-    echo "Cleaned up temporary environment file: $TEMP_ENV"
+        line=${line%$'\r'}
+        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key=${BASH_REMATCH[1]}; value=${BASH_REMATCH[2]}
+        if [[ "$value" == \"*\" || "$value" == \'*\' ]]; then value=${value:1:${#value}-2}; fi
+        export "$key=$value"
+    done < "$1"
 }
+# Recover the previous runtime values first; explicit .env settings take precedence.
+if "${DOCKER[@]}" inspect khao_sat_web >/dev/null 2>&1; then
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key=${BASH_REMATCH[1]}
+        case "$key" in
+            WEBAPP_URL|NEXTAUTH_URL|ENCRYPTION_KEY|NEXTAUTH_SECRET|BETTER_AUTH_SECRET|RELEASE_IMAGE|CRON_SECRET|LOG_LEVEL|DATABASE_URL|REDIS_URL|HUB_API_KEY|HUB_API_URL|HUB_DATABASE_URL|CUBEJS_API_URL|CUBEJS_API_SECRET|CUBEJS_JWT_ISSUER|CUBEJS_JWT_AUDIENCE|EMAIL_VERIFICATION_DISABLED|PASSWORD_RESET_DISABLED|TELEMETRY_DISABLED|KEYCLOAK_CLIENT_ID|KEYCLOAK_CLIENT_SECRET|KEYCLOAK_BASE_URL|KEYCLOAK_REALM|KEYCLOAK_REDIRECT_URI|OIDC_CLIENT_ID|OIDC_CLIENT_SECRET|OIDC_DISPLAY_NAME|OIDC_ISSUER|OIDC_SIGNING_ALGORITHM|EMAIL_AUTH_DISABLED|SSO_ADMIN_EMAILS|SSO_STAFF_DOMAIN|STUDENT_API_HOST|STUDENT_API_TOKEN|BASE_PATH|NEXT_PUBLIC_BASE_PATH|FIREBASE_API_KEY|FIREBASE_AUTH_DOMAIN|FIREBASE_PROJECT_ID|FIREBASE_STORAGE_BUCKET|FIREBASE_MESSAGING_SENDER_ID|FIREBASE_APP_ID|FIREBASE_MEASUREMENT_ID|NEXT_PUBLIC_FIREBASE_API_KEY|NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN|NEXT_PUBLIC_FIREBASE_PROJECT_ID|NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET|NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID|NEXT_PUBLIC_FIREBASE_APP_ID|NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID|SKIP_APPLY_MIGRATIONS|BETTER_AUTH_URL|BETTER_AUTH_TRUST_HOST)
+                if [[ ! -v "$key" ]]; then export "$line"; fi ;;
+        esac
+    done < <("${DOCKER[@]}" inspect --format '{{range .Config.Env}}{{println .}}{{end}}' khao_sat_web)
+fi
+if [ -f "$SCRIPT_DIR/.env.runtime" ]; then load_env "$SCRIPT_DIR/.env.runtime"; fi
+if [ -f "$SCRIPT_DIR/.env" ]; then
+    load_env "$SCRIPT_DIR/.env"
+elif [ -f "$REPO_ROOT/.env" ]; then
+    load_env "$REPO_ROOT/.env"
+fi
+# Reuse the original Compose project so the existing PostgreSQL volume is retained.
+EXISTING_PROJECT=$("${DOCKER[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' khao_sat_postgres 2>/dev/null || true)
+export COMPOSE_PROJECT_NAME=${EXISTING_PROJECT:-${COMPOSE_PROJECT_NAME:-$(basename "$SCRIPT_DIR")}}
+TEMP_ENV="$SCRIPT_DIR/.env.tmp"
+cleanup() { rm -f "$TEMP_ENV"; }
 trap cleanup EXIT
+trap 'echo "Update failed. Installer and backup (if created) were retained; no automatic restore was performed." >&2' ERR
+set -E
+compose() { "${DOCKER[@]}" compose --project-name "$COMPOSE_PROJECT_NAME" --env-file "$TEMP_ENV" -f "$SCRIPT_DIR/compose.yml" "$@"; }
+export ENV_FILE="$TEMP_ENV"
+RELEASE_IMAGE="phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26"
+export RELEASE_IMAGE
 
 # ----------------- Defaults & Environment Variables -----------------
 
@@ -56,6 +77,7 @@ generate_secret() {
 
 ENCRYPTION_KEY=${ENCRYPTION_KEY:-$(generate_secret)}
 NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-$(generate_secret)}
+BETTER_AUTH_SECRET=${BETTER_AUTH_SECRET:-$NEXTAUTH_SECRET}
 CRON_SECRET=${CRON_SECRET:-$(generate_secret)}
 
 # Databases
@@ -126,6 +148,8 @@ WEBAPP_URL=$WEBAPP_URL
 NEXTAUTH_URL=$NEXTAUTH_URL
 ENCRYPTION_KEY=$ENCRYPTION_KEY
 NEXTAUTH_SECRET=$NEXTAUTH_SECRET
+BETTER_AUTH_SECRET=$BETTER_AUTH_SECRET
+RELEASE_IMAGE=$RELEASE_IMAGE
 CRON_SECRET=$CRON_SECRET
 LOG_LEVEL=$LOG_LEVEL
 
@@ -187,6 +211,10 @@ BETTER_AUTH_URL=$BETTER_AUTH_URL
 BETTER_AUTH_TRUST_HOST=$BETTER_AUTH_TRUST_HOST
 EOF
 
+# Retain generated secrets even when --cleanup removes the downloaded installer.
+cp "$TEMP_ENV" "$SCRIPT_DIR/.env.runtime"
+chmod 600 "$SCRIPT_DIR/.env.runtime"
+
 # ----------------- Database Command Line Utilities -----------------
 if [[ "$1" == "--db-push" || "$1" == "--db-migrate" || "$1" == "--db-unlock" || "$1" == "--db-status" || "$1" == "--db-import" || "$1" == "--db-reset" || "$1" == "--db-query" ]]; then
     echo "=========================================================="
@@ -195,11 +223,11 @@ if [[ "$1" == "--db-push" || "$1" == "--db-migrate" || "$1" == "--db-unlock" || 
 
     # Ensure postgres container is running (it is required to talk to the DB)
     echo "Checking database service status..."
-    sudo ENV_FILE=".env.tmp" docker compose -f "$SCRIPT_DIR/compose.yml" up -d postgres
+    compose up -d postgres
 
     # Wait for postgres to be ready
     echo "Waiting for PostgreSQL database to become healthy..."
-    until [ "$(sudo docker inspect -f '{{.State.Health.Status}}' khao_sat_postgres 2>/dev/null)" == "healthy" ]; do
+    until [ "$("${DOCKER[@]}" inspect -f '{{.State.Health.Status}}' khao_sat_postgres 2>/dev/null)" == "healthy" ]; do
         sleep 1
     done
     echo "PostgreSQL database is ready!"
@@ -207,24 +235,24 @@ if [[ "$1" == "--db-push" || "$1" == "--db-migrate" || "$1" == "--db-unlock" || 
     case "$1" in
         --db-push)
             echo "Running prisma db push --accept-data-loss..."
-            sudo ENV_FILE=".env.tmp" docker compose -f "$SCRIPT_DIR/compose.yml" run --rm --entrypoint "sh" formbricks-migrate -c "npx prisma db push --schema=packages/database/schema.prisma --accept-data-loss"
+            compose run --rm --entrypoint "sh" formbricks-migrate -c "npx prisma db push --schema=packages/database/schema.prisma --accept-data-loss"
             ;;
         --db-migrate)
             echo "Running apply-migrations.js (schema & data migrations)..."
-            sudo ENV_FILE=".env.tmp" docker compose -f "$SCRIPT_DIR/compose.yml" run --rm --entrypoint "sh" formbricks-migrate -c "node packages/database/dist/scripts/apply-migrations.js"
+            compose run --rm --entrypoint "sh" formbricks-migrate -c "node packages/database/dist/scripts/apply-migrations.js"
             ;;
         --db-unlock)
             echo "Unlocking stuck migrations (setting all 'pending' migrations to 'failed')..."
-            sudo docker exec -i khao_sat_postgres psql -U postgres -d formbricks -c "UPDATE \"DataMigration\" SET status = 'failed' WHERE status = 'pending';"
+            "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d formbricks -c "UPDATE \"DataMigration\" SET status = 'failed' WHERE status = 'pending';"
             ;;
         --db-status)
             echo "Checking prisma migrate status..."
-            sudo ENV_FILE=".env.tmp" docker compose -f "$SCRIPT_DIR/compose.yml" run --rm --entrypoint "sh" formbricks-migrate -c "npx prisma migrate status --schema=packages/database/schema.prisma"
+            compose run --rm --entrypoint "sh" formbricks-migrate -c "npx prisma migrate status --schema=packages/database/schema.prisma"
             ;;
         --db-import)
             echo "Importing manual SQL schema (schema.sql) into PostgreSQL database..."
             if [ -f "$SCRIPT_DIR/schema.sql" ]; then
-                sudo docker exec -i khao_sat_postgres psql -U postgres -d formbricks < "$SCRIPT_DIR/schema.sql"
+                "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d formbricks < "$SCRIPT_DIR/schema.sql"
                 echo "SQL schema imported successfully!"
             else
                 echo "Error: schema.sql file not found at $SCRIPT_DIR/schema.sql!" >&2
@@ -241,11 +269,11 @@ if [[ "$1" == "--db-push" || "$1" == "--db-migrate" || "$1" == "--db-unlock" || 
             fi
             if [[ $REPLY =~ ^[Yy]$ ]]; then
                 echo "Terminating active connections to 'formbricks'..."
-                sudo docker exec -i khao_sat_postgres psql -U postgres -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'formbricks' AND pid <> pg_backend_pid();"
+                "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'formbricks' AND pid <> pg_backend_pid();"
                 echo "Dropping database 'formbricks'..."
-                sudo docker exec -i khao_sat_postgres psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS formbricks;"
+                "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS formbricks;"
                 echo "Recreating database 'formbricks'..."
-                sudo docker exec -i khao_sat_postgres psql -U postgres -d postgres -c "CREATE DATABASE formbricks;"
+                "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d postgres -c "CREATE DATABASE formbricks;"
                 echo "Database reset successfully!"
             else
                 echo "Operation cancelled."
@@ -257,7 +285,7 @@ if [[ "$1" == "--db-push" || "$1" == "--db-migrate" || "$1" == "--db-unlock" || 
                 exit 1
             fi
             echo "Running SQL query: $2"
-            sudo docker exec -i khao_sat_postgres psql -U postgres -d formbricks -c "$2"
+            "${DOCKER[@]}" exec -i khao_sat_postgres psql -U postgres -d formbricks -c "$2"
             ;;
     esac
 
@@ -705,26 +733,73 @@ cube(`FeedbackRecords`, {
 });
 EOF
 
-# ----------------- Launch Docker Compose -----------------
-echo "Deploying Docker Compose stack using temporary environment..."
+# ----------------- Upgrade the existing installation -----------------
+# Pull everything before stopping the application. Never remove a database volume.
+compose config --quiet
+compose pull formbricks formbricks-migrate
+compose up -d postgres
+for ((attempt=0; attempt<90; attempt++)); do
+    if [ "$("${DOCKER[@]}" inspect -f '{{.State.Health.Status}}' khao_sat_postgres)" = healthy ]; then break; fi
+    sleep 2
+done
+[ "$("${DOCKER[@]}" inspect -f '{{.State.Health.Status}}' khao_sat_postgres)" = healthy ] || { echo "PostgreSQL did not become healthy" >&2; exit 1; }
 
-# Pull and rename upstream image to vlute_app_v4:prod for local execution uniformity
-echo "Pulling latest image and renaming to vlute_app_v4:prod..."
-sudo docker pull phattan5262/khaosat-web:latest
-sudo docker tag phattan5262/khaosat-web:latest vlute_app_v4:prod
-sudo docker rmi phattan5262/khaosat-web:latest
+# libpq does not accept Prisma's schema URL parameter. Preserve all other parameters.
+DB_CONNECTION=$(compose run --rm --no-deps -T --entrypoint node formbricks-migrate -e '
+const url = new URL(process.env.DATABASE_URL);
+url.searchParams.delete("schema");
+process.stdout.write(url.toString());')
+db() { "${DOCKER[@]}" exec -i khao_sat_postgres psql --dbname="$DB_CONNECTION" -X -v ON_ERROR_STOP=1 "$@"; }
+# This release upgrades an existing installation. Do not import the downloaded schema.sql.
+[ "$(db -qAt -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('Workspace','Survey','Response','Membership')")" = 4 ] || {
+    echo "Existing database schema not found. No data was changed; schema.sql was NOT imported." >&2; exit 1;
+}
 
-sudo ENV_FILE=".env.tmp" docker compose up -d
+mkdir -p "$SCRIPT_DIR/backups"
+BACKUP_DIR=$(mktemp -d "$SCRIPT_DIR/backups/2026.11.27.1-$(date +%Y%m%d-%H%M%S)-XXXX")
+echo "Stopping writers. Backup: $BACKUP_DIR"
+compose stop formbricks hub cube
+"${DOCKER[@]}" exec khao_sat_postgres pg_dump --dbname="$DB_CONNECTION" -Fc > "$BACKUP_DIR/database.dump"
+"${DOCKER[@]}" exec -i khao_sat_postgres pg_restore --list < "$BACKUP_DIR/database.dump" > "$BACKUP_DIR/backup-contents.txt"
+fingerprint() {
+    local table
+    for table in Workspace Survey Response; do
+        db -qAt -c "SELECT count(*) FROM \"$table\"" > "$BACKUP_DIR/$table.$1.count"
+        db -qAt -c "COPY (SELECT row_to_json(t)::text FROM \"$table\" t ORDER BY id) TO STDOUT" | sha256sum > "$BACKUP_DIR/$table.$1.sha256"
+    done
+}
+fingerprint before
+# Apply only the two additive migrations shipped in the pinned release image.
+# One transaction ensures that any SQL failure rolls back both migrations.
+{
+    printf 'BEGIN;\n'
+    for migration in 20261127000000_scope_manager_workspace 20261127010000_survey_workspace_origin; do
+        "${DOCKER[@]}" run --rm --network none --entrypoint cat "$RELEASE_IMAGE" "packages/database/dist/migration/$migration/migration.sql" | sed '/^BEGIN;$/d; /^COMMIT;$/d'
+    done
+    printf 'COMMIT;\n'
+} > "$BACKUP_DIR/upgrade.sql"
+db < "$BACKUP_DIR/upgrade.sql"
+fingerprint after
+for table in Workspace Survey Response; do
+    cmp "$BACKUP_DIR/$table.before.count" "$BACKUP_DIR/$table.after.count"
+    cmp "$BACKUP_DIR/$table.before.sha256" "$BACKUP_DIR/$table.after.sha256"
+done
+echo "Verified: Workspace, Survey and Response data is unchanged."
+# Remove completed migration jobs so Compose reruns their checks for this deployment.
+compose rm -sf formbricks-migrate hub-migrate hub-db-create
+compose up -d --remove-orphans --wait --wait-timeout 180
+for ((attempt=0; attempt<30; attempt++)); do
+    if "${DOCKER[@]}" exec khao_sat_web node -e '
+require("http").get("http://127.0.0.1:3000/khao-sat/logo-vlute.png", res => {
+  res.resume(); process.exit(res.statusCode === 200 ? 0 : 1);
+}).on("error", () => process.exit(1));'; then break; fi
+    if [ "$attempt" = 29 ]; then echo "Web readiness check failed" >&2; exit 1; fi
+    sleep 2
+done
+echo "Updated to $RELEASE_IMAGE"
+echo "Backup and data verification: $BACKUP_DIR"
+echo "Web app: $WEBAPP_URL"
 
-echo "----------------------------------------------------------"
-echo " Success! Khaosat VLUTE services are starting."
-echo " Web app is accessible at: $WEBAPP_URL"
-echo "----------------------------------------------------------"
-
-# Optional self-cleanup of installer files on the host disk
-if [ "$CLEANUP_FILES" = "1" ] || [ "$1" = "--cleanup" ]; then
-    echo "Cleaning up installer files (run.sh and compose.yml) from host..."
-    rm -f "$SCRIPT_DIR/compose.yml"
-    rm -f "$0"
-    echo "Cleanup complete. Containers will continue running via docker daemon."
+if [ "${CLEANUP_FILES:-}" = "1" ] || [ "${1:-}" = "--cleanup" ]; then
+    rm -f "$SCRIPT_DIR/compose.yml" "$SCRIPT_DIR/run.sh"
 fi

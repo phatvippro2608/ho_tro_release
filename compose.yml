@@ -34,13 +34,22 @@ services:
       retries: 30
       start_period: 10s
 
-  # Run Formbricks Prisma migrations before Web/Hub starts
+  # Verify the release database upgrade before Web/Hub starts
   formbricks-migrate:
-    image: vlute_app_v4:prod
+    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26}
     restart: "no"
     container_name: khao_sat_migrate
     entrypoint: [ "sh", "-c" ]
-    command: [ "if [ \"$$SKIP_APPLY_MIGRATIONS\" = \"true\" ]; then echo 'Bypassing migrations completely. DB must be structured manually.'; exit 0; else echo 'Running schema and data migrations...'; if command -v timeout >/dev/null 2>&1; then timeout 300 node packages/database/dist/scripts/apply-migrations.js || (echo 'Migration runner failed! Falling back to prisma db push...' && npx prisma db push --schema=packages/database/schema.prisma --accept-data-loss); else node packages/database/dist/scripts/apply-migrations.js || (echo 'Migration runner failed! Falling back to prisma db push...' && npx prisma db push --schema=packages/database/schema.prisma --accept-data-loss); fi; fi" ]
+    # run.sh backs up and applies the release SQL before starting this stack.
+    # Fail closed when someone starts Compose without completing the upgrade.
+    command:
+      - >-
+        node -e 'const {Client}=require("pg");
+        const c=new Client({connectionString:process.env.DATABASE_URL});
+        (async()=>{await c.connect();
+        await c.query("SELECT \"managerWorkspaceId\", \"managementGranted\" FROM \"Membership\" LIMIT 0");
+        await c.query("SELECT \"surveyId\", \"workspaceId\", \"snapshot\" FROM \"SurveyWorkspaceOrigin\" LIMIT 0");
+        await c.end();})().catch(e=>{console.error(e);process.exit(1)});'
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,7 +59,7 @@ services:
   # Main Formbricks Web App (Next.js)
   formbricks:
     restart: always
-    image: vlute_app_v4:prod
+    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26}
     container_name: khao_sat_web
     env_file:
       - ${ENV_FILE:-.env}
