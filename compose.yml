@@ -36,7 +36,7 @@ services:
 
   # Verify the release database upgrade before Web/Hub starts
   formbricks-migrate:
-    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26}
+    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.12.02.1@sha256:fc27a526a832ba0f359df7e8c03c8c1af8b1e1c1dc84dba3990343d471bade19}
     restart: "no"
     container_name: khao_sat_migrate
     entrypoint: [ "sh", "-c" ]
@@ -59,7 +59,7 @@ services:
   # Main Formbricks Web App (Next.js)
   formbricks:
     restart: always
-    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26}
+    image: ${RELEASE_IMAGE:-phattan5262/khaosat-web:2026.12.02.1@sha256:fc27a526a832ba0f359df7e8c03c8c1af8b1e1c1dc84dba3990343d471bade19}
     container_name: khao_sat_web
     env_file:
       - ${ENV_FILE:-.env}

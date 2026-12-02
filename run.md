@@ -1,14 +1,11 @@
 # Cập nhật server đang có dữ liệu
 
-Bản phát hành: `phattan5262/khaosat-web:2026.11.27.1`. Script ghim cả digest của image để các lần chạy dùng cùng một bản.
+Bản phát hành: `phattan5262/khaosat-web:2026.12.02.1`.
 
-Chạy từ thư mục cha của thư mục `khaosat` hiện hữu (ví dụ `/home/ubuntu` nếu cài tại `/home/ubuntu/khaosat`). Không tạo thư mục `khaosat/khaosat` vì uploads và cấu hình SAML dùng đường dẫn tương đối.
+Chạy ngay trong thư mục cài đặt hiện tại trên server (ví dụ `cd ~/khaosat`). Lệnh này chỉ tải installer; installer tự tải Compose mới nhất, tạo backup rồi nâng cấp image và database theo quy trình an toàn.
 
 ```bash
-mkdir -p khaosat && cd khaosat && \
 curl -fsSL -o run.sh "https://raw.githubusercontent.com/phatvippro2608/ho_tro_release/refs/heads/main/run.sh?t=$(date +%s)" && \
-curl -fsSL -o compose.yml "https://raw.githubusercontent.com/phatvippro2608/ho_tro_release/refs/heads/main/compose.yml?t=$(date +%s)" && \
-curl -fsSL -o schema.sql "https://raw.githubusercontent.com/phatvippro2608/ho_tro_release/refs/heads/main/schema.sql?t=$(date +%s)" && \
 chmod +x run.sh && ./run.sh --cleanup
 ```
 
@@ -27,7 +24,7 @@ chmod +x run.sh && ./run.sh --cleanup
 - Truy cập URL đang dùng; cổng container vẫn là `8885`, base path `/khao-sat`.
 - Đăng nhập `nguyentanphat319@gmail.com` để cấp lại quyền quản trị. Giảng viên/Cán bộ và Sinh viên là loại người tham gia khảo sát, không tự có quyền quản trị. Quyền cũ mặc định chưa được cấp theo cơ chế mới.
 - Mở khảo sát, URL và báo cáo cũ để kiểm tra trên dữ liệu server thực tế.
-- Backup và kết quả đối chiếu ở `khaosat/backups/2026.11.27.1-<thời gian>-<mã>/`. Giữ các file này và `.env.runtime` riêng tư. `--cleanup` chỉ xóa `run.sh` và `compose.yml` sau khi thành công; giữ backup, uploads, SAML và `.env.runtime`.
+- Backup và kết quả đối chiếu ở `khaosat/backups/2026.12.02.1-<thời gian>-<mã>/`. Giữ các file này và `.env.runtime` riêng tư. `--cleanup` xóa `run.sh` và `compose.yml` sau khi thành công; ở lần chạy kế tiếp, script sẽ tự tải Compose mới.
 - Không chép database local lên server. Không xóa thư mục cài đặt hoặc volume PostgreSQL. File upload vẫn ở vị trí cũ; backup database không bao gồm các file upload.
 
 Nếu lỗi, xem thông báo cuối và log container; không chạy reset/import schema để sửa. Bản dump đã được kiểm thử phục hồi trong bộ kiểm thử PostgreSQL tách biệt của source, nhưng vẫn cần xác minh dữ liệu thực tế sau cập nhật. Nếu cần quay về image trước, giữ nguyên các cột/bảng vừa thêm; chỉ phục hồi database sau khi xác định sự cố dữ liệu và kiểm thử bản dump trên database riêng. Không tự phục hồi đè dữ liệu mới phát sinh.

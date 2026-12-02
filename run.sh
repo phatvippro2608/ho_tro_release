@@ -13,6 +13,24 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 mkdir -p "$SCRIPT_DIR/uploads"
 mkdir -p "$SCRIPT_DIR/saml-connection"
 
+# --cleanup removes the installer and Compose file after a successful update.
+# The next one-line update command downloads only run.sh, so refresh Compose here.
+COMPOSE_URL="https://raw.githubusercontent.com/phatvippro2608/ho_tro_release/refs/heads/main/compose.yml"
+if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL "$COMPOSE_URL?t=$(date +%s)" -o "$SCRIPT_DIR/.compose.yml.tmp"; then
+        mv "$SCRIPT_DIR/.compose.yml.tmp" "$SCRIPT_DIR/compose.yml"
+    elif [ ! -f "$SCRIPT_DIR/compose.yml" ]; then
+        echo "Could not download compose.yml and no existing Compose file is available." >&2
+        exit 1
+    else
+        rm -f "$SCRIPT_DIR/.compose.yml.tmp"
+        echo "Could not refresh compose.yml; using the existing file." >&2
+    fi
+else
+    echo "curl is required to download the current compose.yml." >&2
+    exit 1
+fi
+
 # Keep credentials stable across updates, including installations without a .env file.
 umask 077
 set -o pipefail
@@ -58,7 +76,7 @@ trap 'echo "Update failed. Installer and backup (if created) were retained; no a
 set -E
 compose() { "${DOCKER[@]}" compose --project-name "$COMPOSE_PROJECT_NAME" --env-file "$TEMP_ENV" -f "$SCRIPT_DIR/compose.yml" "$@"; }
 export ENV_FILE="$TEMP_ENV"
-RELEASE_IMAGE="phattan5262/khaosat-web:2026.11.27.1@sha256:78299d9dcce25036b54da3b360c87f1380dff01e88d1529218d3a76f30141e26"
+RELEASE_IMAGE="phattan5262/khaosat-web:2026.12.02.1@sha256:fc27a526a832ba0f359df7e8c03c8c1af8b1e1c1dc84dba3990343d471bade19"
 export RELEASE_IMAGE
 
 # ----------------- Defaults & Environment Variables -----------------
@@ -758,7 +776,7 @@ db() { "${DOCKER[@]}" exec -i khao_sat_postgres psql --dbname="$DB_CONNECTION" -
 }
 
 mkdir -p "$SCRIPT_DIR/backups"
-BACKUP_DIR=$(mktemp -d "$SCRIPT_DIR/backups/2026.11.27.1-$(date +%Y%m%d-%H%M%S)-XXXX")
+BACKUP_DIR=$(mktemp -d "$SCRIPT_DIR/backups/2026.12.02.1-$(date +%Y%m%d-%H%M%S)-XXXX")
 echo "Stopping writers. Backup: $BACKUP_DIR"
 compose stop formbricks hub cube
 "${DOCKER[@]}" exec khao_sat_postgres pg_dump --dbname="$DB_CONNECTION" -Fc > "$BACKUP_DIR/database.dump"
